@@ -1,0 +1,45 @@
+name: schedule-watch
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      test_push:
+        description: "Send a test ntfy push"
+        type: boolean
+        default: false
+
+permissions:
+  actions: write   # lets the job disable itself after alerting
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      URL: https://www.nickelcityhockey.com/faceoff-at-the-falls-6
+      TOPIC: ${{ secrets.NTFY_TOPIC }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Test push
+        if: ${{ inputs.test_push }}
+        run: |
+          curl -s -o /dev/null -H "Title: Test from GitHub: schedule watcher is running" -H "Tags: ice_hockey,cloud" \
+            -d "Cloud watcher is live. Checks every ~5 min even with your Mac off." "https://ntfy.sh/$TOPIC"
+
+      - name: Check schedule
+        run: |
+          HTML=$(curl -sSL --max-time 30 -A "Mozilla/5.0" -H "Cache-Control: no-cache" "$URL?nocache=$(date +%s)") || true
+          if ! grep -q 'id="event-schedule"' <<<"$HTML"; then
+            echo "Fetch problem (bytes=${#HTML}); no alert"; exit 0
+          fi
+          if grep -q 'es-pending' <<<"$HTML" || grep -qi 'being loaded into the system' <<<"$HTML"; then
+            echo "Still pending"
+          else
+            echo "SCHEDULE LIVE - alerting"
+            curl -s -o /dev/null -H "Title: Faceoff at the Falls schedule is up" -H "Priority: urgent" \
+              -H "Tags: ice_hockey,rotating_light" -H "Click: $URL#event-schedule" \
+              -d "The game schedule appears to be posted. Tap to open." "https://ntfy.sh/$TOPIC"
+            gh workflow disable schedule-watch --repo "$GITHUB_REPOSITORY"
+          fi
