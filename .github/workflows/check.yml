@@ -20,12 +20,13 @@ jobs:
     env:
       URL: https://www.nickelcityhockey.com/faceoff-at-the-falls-6
       TOPIC: ${{ secrets.NTFY_TOPIC }}
+      EMAIL: ${{ secrets.NTFY_EMAIL }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Test push
         if: ${{ inputs.test_push }}
         run: |
-          curl -s -o /dev/null -H "Title: Test from GitHub: schedule watcher is running" -H "Tags: ice_hockey,cloud" \
+          curl -s -o /dev/null -w "ntfy HTTP %{http_code}\n" -H "Email: $EMAIL" -H "Title: Test from GitHub: schedule watcher is running" -H "Tags: ice_hockey,cloud" \
             -d "Cloud watcher is live. Checks every ~5 min even with your Mac off." "https://ntfy.sh/$TOPIC"
 
       - name: Check schedule
@@ -38,7 +39,7 @@ jobs:
             echo "Still pending"
           else
             echo "SCHEDULE LIVE - alerting"
-            curl -s -o /dev/null -H "Title: Faceoff at the Falls schedule is up" -H "Priority: urgent" \
+            curl -s -o /dev/null -w "ntfy HTTP %{http_code}\n" -H "Email: $EMAIL" -H "Title: Faceoff at the Falls schedule is up" -H "Priority: urgent" \
               -H "Tags: ice_hockey,rotating_light" -H "Click: $URL#event-schedule" \
               -d "The game schedule appears to be posted. Tap to open." "https://ntfy.sh/$TOPIC"
             gh workflow disable schedule-watch --repo "$GITHUB_REPOSITORY"
