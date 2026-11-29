@@ -1,12 +1,19 @@
 name: schedule-watch
 
+# Alerts (ntfy + Bark) when the Faceoff at the Falls schedule goes live.
+#
+# Option: repo variable NOTIFY_EVERY_CHECK (Settings > Secrets and variables > Actions > Variables)
+#   true  -> quiet "Boo, nothing new" ping on every check, plus the loud "Schedule up" alert
+#   false / unset -> only the loud "Schedule up" alert
+# Change it with:  gh variable set NOTIFY_EVERY_CHECK --body false --repo jeremiah-spec/schedule-watch
+
 on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       test_push:
-        description: "Send a test ntfy push"
+        description: "Send a test push"
         type: boolean
         default: false
 
@@ -21,30 +28,43 @@ jobs:
       URL: https://www.nickelcityhockey.com/faceoff-at-the-falls-6
       TOPIC: ${{ secrets.NTFY_TOPIC }}
       BARK_KEY: ${{ secrets.BARK_KEY }}
+      NOTIFY_EVERY_CHECK: ${{ vars.NOTIFY_EVERY_CHECK || 'false' }}
+      TEST_PUSH: ${{ inputs.test_push || false }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Test push
-        if: ${{ inputs.test_push }}
+      - name: Check schedule and notify
         run: |
-          curl -s -o /dev/null -w "ntfy HTTP %{http_code}\n" -H "Title: Test from GitHub: schedule watcher is running" -H "Tags: ice_hockey,cloud" \
-            -d "Cloud watcher is live. Checks every ~5 min even with your Mac off." "https://ntfy.sh/$TOPIC"
-          curl -s -o /dev/null -w "bark HTTP %{http_code}\n" -X POST https://api.day.app/push -H "Content-Type: application/json; charset=utf-8" \
-            -d "{\"device_key\":\"$BARK_KEY\",\"title\":\"Test from GitHub: schedule watcher is running\",\"body\":\"Cloud watcher is live. Checks every ~5 min even with your Mac off.\",\"group\":\"faceoff\",\"url\":\"$URL#event-schedule\"}"
+          LINK="$URL#event-schedule"
 
-      - name: Check schedule
-        run: |
-          HTML=$(curl -sSL --max-time 30 -A "Mozilla/5.0" -H "Cache-Control: no-cache" "$URL?nocache=$(date +%s)") || true
-          if ! grep -q 'id="event-schedule"' <<<"$HTML"; then
-            echo "Fetch problem (bytes=${#HTML}); no alert"; exit 0
+          # send <title> <body> <loud|quiet>
+          send() {
+            if [ "$3" = loud ]; then NP=urgent; BL=timeSensitive; SND=',"sound":"alarm"'; else NP=min; BL=passive; SND=""; fi
+            curl -s -o /dev/null -w "ntfy HTTP %{http_code}\n" -H "Title: $1" -H "Priority: $NP" \
+              -H "Tags: ice_hockey" -H "Click: $LINK" -d "$2" "https://ntfy.sh/$TOPIC"
+            curl -s -o /dev/null -w "bark HTTP %{http_code}\n" -X POST https://api.day.app/push \
+              -H "Content-Type: application/json; charset=utf-8" \
+              -d "{\"device_key\":\"$BARK_KEY\",\"title\":\"$1\",\"body\":\"$2\",\"level\":\"$BL\"$SND,\"group\":\"faceoff\",\"url\":\"$LINK\"}"
+          }
+
+          if [ "$TEST_PUSH" = true ]; then
+            send "Test from GitHub: schedule watcher is running" "Every-check pings: $NOTIFY_EVERY_CHECK" loud
           fi
+
+          NOW=$(TZ=America/New_York date '+%-I:%M %p')
+          HTML=$(curl -sSL --max-time 30 -A "Mozilla/5.0" -H "Cache-Control: no-cache" "$URL?nocache=$(date +%s)") || true
+
+          if ! grep -q 'id="event-schedule"' <<<"$HTML"; then
+            echo "Fetch problem (bytes=${#HTML}); no alert"
+            [ "$NOTIFY_EVERY_CHECK" = true ] && send "Check failed ($NOW)" "Couldn't load the page this time. Will retry." quiet
+            exit 0
+          fi
+
           if grep -q 'es-pending' <<<"$HTML" || grep -qi 'being loaded into the system' <<<"$HTML"; then
             echo "Still pending"
-          else
-            echo "SCHEDULE LIVE - alerting"
-            curl -s -o /dev/null -w "ntfy HTTP %{http_code}\n" -H "Title: Faceoff at the Falls schedule is up" -H "Priority: urgent" \
-              -H "Tags: ice_hockey,rotating_light" -H "Click: $URL#event-schedule" \
-              -d "The game schedule appears to be posted. Tap to open." "https://ntfy.sh/$TOPIC"
-            curl -s -o /dev/null -w "bark HTTP %{http_code}\n" -X POST https://api.day.app/push -H "Content-Type: application/json; charset=utf-8" \
-              -d "{\"device_key\":\"$BARK_KEY\",\"title\":\"Faceoff at the Falls schedule is up\",\"body\":\"The game schedule appears to be posted. Tap to open.\",\"level\":\"timeSensitive\",\"sound\":\"alarm\",\"group\":\"faceoff\",\"url\":\"$URL#event-schedule\"}"
-            gh workflow disable schedule-watch --repo "$GITHUB_REPOSITORY"
+            [ "$NOTIFY_EVERY_CHECK" = true ] && send "Boo, nothing new ($NOW)" "Schedule still not posted." quiet
+            exit 0
           fi
+
+          echo "SCHEDULE LIVE - alerting"
+          send "Schedule up!" "Faceoff at the Falls schedule is posted: $LINK" loud
+          gh workflow disable schedule-watch --repo "$GITHUB_REPOSITORY"
